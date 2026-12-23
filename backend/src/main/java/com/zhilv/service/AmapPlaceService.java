@@ -49,9 +49,15 @@ public class AmapPlaceService {
         if (plan == null || plan.days() == null || plan.days().isEmpty() || key.isBlank()) {
             return plan;
         }
+        long started = System.currentTimeMillis();
         try {
-            return rebuild(plan);
+            TripPlan enriched = rebuild(plan);
+            log.info("[amap] 点位补全完成 dest={} days={} 耗时={}ms", plan.destination(),
+                    plan.days().size(), System.currentTimeMillis() - started);
+            return enriched;
         } catch (Exception e) {
+            log.warn("[amap] 点位补全失败,保留原始行程 dest={} 耗时={}ms", plan.destination(),
+                    System.currentTimeMillis() - started, e);
             return plan;
         }
     }

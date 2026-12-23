@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { ClipboardList, LoaderCircle, MessageCircle, Plus, Send, Sparkles } from "@lucide/vue";
+import { computed, nextTick, ref, watch } from "vue";
 
-import { createChatSession, errMessage, sendChatMessage } from "../../services/api";
+import { createChatSession, errMessage, streamChatMessage, USER_KEY } from "../../services/api";
 import type { ChatTurnResponse, TripPlan, TripRecord } from "../../types";
 
 // M4 接通用:对话生成完成后携带 TripPlan 通知父级跳 Result
@@ -37,6 +38,7 @@ const input = ref("");
 const sending = ref(false);
 const scrollEl = ref<HTMLElement | null>(null);
 const sessionId = ref<number | null>(null);
+const streamStatus = ref("");
 
 /** 已了解行程信息条:每轮按后端返回的 params 实时刷新。
  * 说过的字段显示用户给的值(isDefault=false);没说的才标记为默认(isDefault=true)。
@@ -53,7 +55,7 @@ function defaultItems(): ParamItem[] {
     { label: "目的地", value: "待说明" },
     { label: "出行时间", value: "待说明" },
     { label: "人数", value: "3 人", isDefault: true },
-    { label: "预算", value: "将自动估算(含往返大交通)", isDefault: true },
+    { label: "预算", value: "自动估算，含往返交通", isDefault: true },
   ];
 }
 
@@ -112,6 +114,66 @@ const generatedDone = ref(false); // 已成功生成过一条,防止重复点确
 const lastParams = ref<Record<string, unknown> | null>(null); // 最近一轮后端参数(日期提示用)
 const lowBudget = ref(false); // 预算低于路线最低花费:确认被按灰,提示加预算/接受压缩
 const minBudget = ref<number | null>(null); // ai-service 给的预估最低总额(含往返大交通)
+const DRAFT_PREFIX = "zhilv_chat_draft_";
+
+function draftKey(): string {
+  const user = localStorage.getItem(USER_KEY) || "anonymous";
+  return DRAFT_PREFIX + user;
+}
+
+function persistDraft() {
+  const draft = {
+    sessionId: sessionId.value,
+    messages: messages.value,
+    paramItems: paramItems.value,
+    confirmReady: confirmReady.value,
+    generatedDone: generatedDone.value,
+    lastParams: lastParams.value,
+    lowBudget: lowBudget.value,
+    minBudget: minBudget.value,
+  };
+  localStorage.setItem(draftKey(), JSON.stringify(draft));
+}
+
+function restoreDraft() {
+  try {
+    const raw = localStorage.getItem(draftKey());
+    if (!raw) {
+      startNewConversation();
+      return;
+    }
+    const draft = JSON.parse(raw) as {
+      sessionId?: number | null;
+      messages?: ChatMsg[];
+      paramItems?: ParamItem[];
+      confirmReady?: boolean;
+      generatedDone?: boolean;
+      lastParams?: Record<string, unknown> | null;
+      lowBudget?: boolean;
+      minBudget?: number | null;
+    };
+    if (!draft.messages?.length) {
+      startNewConversation();
+      return;
+    }
+    messages.value = draft.messages;
+    sessionId.value = draft.sessionId ?? null;
+    paramItems.value = draft.paramItems?.length ? draft.paramItems : defaultItems();
+    confirmReady.value = !!draft.confirmReady;
+    generatedDone.value = !!draft.generatedDone;
+    lastParams.value = draft.lastParams ?? null;
+    lowBudget.value = !!draft.lowBudget;
+    minBudget.value = draft.minBudget ?? null;
+    input.value = "";
+    sending.value = false;
+    generating.value = false;
+    streamStatus.value = "";
+    scrollToBottom();
+  } catch {
+    startNewConversation();
+  }
+}
+
 const confirmEnabled = computed(
   () => confirmReady.value && !sending.value && !generating.value && !generatedDone.value
 );
@@ -149,11 +211,12 @@ function startNewConversation() {
     {
       role: "ai",
       content:
-        "你好，我是你的行程规划助手。想去哪里玩、大概什么时间、几个人、预算多少，直接告诉我即可；我会边聊边整理，聊得差不多时点下方「确认行程」就能生成完整行程。",
+        "你好，想去哪里旅行？告诉我从哪座城市出发、什么时候去，我会帮你整理行程。也可以一起说说人数和预算。",
     },
   ];
   input.value = "";
   sessionId.value = null;
+  streamStatus.value = "";
   paramItems.value = defaultItems();
   confirmReady.value = false;
   generating.value = false;
@@ -161,12 +224,13 @@ function startNewConversation() {
   lastParams.value = null;
   lowBudget.value = false;
   minBudget.value = null;
+  persistDraft();
   scrollToBottom();
 }
 
 async function onSend() {
   const text = input.value.trim();
-  if (!text || sending.value) return;
+  if (!text || sending.value || generating.value) return;
   messages.value.push({ role: "user", content: text });
   input.value = "";
   sending.value = true;
@@ -179,7 +243,13 @@ async function onSend() {
       const created = await createChatSession();
       sessionId.value = created.id;
     }
-    const turn = await sendChatMessage(sessionId.value, text, "chat");
+    streamStatus.value = "正在识别你的需求…";
+    const turn = await streamChatMessage(sessionId.value, text, "chat", {
+      onProgress: (event) => {
+        streamStatus.value = event.label || "正在处理…";
+      },
+    });
+    streamStatus.value = "";
     if (turn.reply) messages.value.push({ role: "ai", content: turn.reply, intent: turn.intent });
     applyParams(turn.params);
     confirmReady.value = !!turn.ready;
@@ -188,6 +258,7 @@ async function onSend() {
     messages.value.push({ role: "ai", content: "出错了：" + errMessage(e, "对话服务不可用,请确认 ai-service(8100)与后端(8080)都在运行") });
   } finally {
     sending.value = false;
+    streamStatus.value = "";
     scrollToBottom();
   }
 }
@@ -197,9 +268,15 @@ async function onConfirm() {
   if (!sessionId.value || !confirmEnabled.value) return;
   generatedDone.value = false;
   generating.value = true;
+  streamStatus.value = "正在生成逐日行程…";
   scrollToBottom();
   try {
-    const turn = await sendChatMessage(sessionId.value, "", "confirm");
+    const turn = await streamChatMessage(sessionId.value, "", "confirm", {
+      onProgress: (event) => {
+        streamStatus.value = event.label || "正在生成行程…";
+      },
+    });
+    streamStatus.value = "";
     if (turn.status === "generated" && turn.trip) {
       generatedDone.value = true; // 防止 KeepAlive 切回后误重复点确认
       lowBudget.value = false;
@@ -220,324 +297,137 @@ async function onConfirm() {
     });
   } finally {
     generating.value = false;
+    streamStatus.value = "";
     scrollToBottom();
   }
 }
 
 /** 加载气泡文案:确认生成那轮耗时以分钟计,文案要说明清楚 */
 const loadingText = computed(() =>
-  generating.value ? "正在按对话整理生成完整行程,通常 1~3 分钟…" : "正在准备回复…"
+  streamStatus.value ||
+  (generating.value ? "正在按对话整理生成完整行程,通常 1~3 分钟…" : "正在准备回复…")
 );
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     void onSend();
   }
 }
 
-startNewConversation();
+watch(
+  [messages, sessionId, paramItems, confirmReady, generatedDone, lastParams, lowBudget, minBudget],
+  persistDraft,
+  { deep: true }
+);
+
+restoreDraft();
 </script>
 
 <template>
-  <section class="page-stack chat-panel">
-    <!-- 已了解信息条:随对话实时更新 -->
-    <div class="ios-card param-card">
-      <div class="param-card__head">
-        <span class="param-card__title">已了解行程信息</span>
-        <span class="param-card__hint">说过的以你为准,没说的才按默认</span>
-      </div>
-      <div class="param-chips">
-        <span v-for="(p, i) in paramItems" :key="i" class="param-chip">
-          <span class="param-chip__label">{{ p.label }}</span>
-          <span class="param-chip__value">{{ p.value }}</span>
-          <span v-if="p.isDefault" class="param-chip__tag">默认</span>
-        </span>
-      </div>
-    </div>
-
-    <!-- 对话消息区 -->
-    <div class="ios-card chat-card">
-      <div class="chat-card__head">
-        <span class="chat-card__title">对话式规划</span>
-        <button class="chat-reset" @click="startNewConversation">新对话</button>
-      </div>
-      <div ref="scrollEl" class="chat-scroll">
-        <div
-          v-for="(m, i) in messages"
-          :key="i"
-          :class="['msg-row', m.role === 'user' ? 'msg-row--user' : 'msg-row--ai']"
-        >
-          <div :class="['msg-bubble', m.role === 'user' ? 'msg-bubble--user' : 'msg-bubble--ai']">
-            <span
-              v-if="m.role === 'ai' && m.intent && INTENT_LABEL[m.intent]"
-              class="msg-badge"
-            >{{ INTENT_LABEL[m.intent] }}</span>{{ m.content }}
-          </div>
+  <section class="chat-panel">
+    <div class="card chat-card">
+      <header>
+        <h2 class="card-title"><MessageCircle />旅行助手</h2>
+        <button class="button reset" :disabled="sending || generating" @click="startNewConversation"><Plus />新对话</button>
+      </header>
+      <div ref="scrollEl" class="chat-scroll" role="log" aria-label="对话记录">
+        <div v-for="(m, i) in messages" :key="i" class="bubble" :class="{ user: m.role === 'user' }">
+          <span v-if="m.role === 'ai' && m.intent && INTENT_LABEL[m.intent]" class="badge">{{ INTENT_LABEL[m.intent] }}</span>{{ m.content }}
         </div>
-        <!-- 等待 Agent 回复/生成行程中的加载气泡 -->
-        <div v-if="sending || generating" class="msg-row msg-row--ai">
-          <div class="msg-bubble msg-bubble--ai typing-bubble">
-            <span class="typing-ring" aria-hidden="true"></span>
-            <span class="typing-text">{{ loadingText }}</span>
-          </div>
-        </div>
+        <div v-if="sending || generating" class="bubble typing"><LoaderCircle />{{ loadingText }}</div>
       </div>
-    </div>
-
-    <!-- 确认行程 -->
-    <div class="confirm-area">
-      <button class="ios-button ios-button--primary confirm-btn" :disabled="!confirmEnabled" @click="onConfirm">
-        {{ confirmLabel }}
-      </button>
-      <p v-if="dateNotice && !generatedDone" class="confirm-notice">{{ dateNotice }}</p>
-      <p v-if="lowBudget && !generatedDone" class="confirm-notice confirm-notice--warn">
-        预算提示:你给的预算低于这趟路线的预估最低花费(约 {{ fmtMoney(minBudget ?? 0) }},含往返大交通、按最省方式估),「确认行程」已暂不可点。把预算加到 {{ fmtMoney(minBudget ?? 0) }} 以上,或回复「就按最省的吧」让我按最省方式压缩排期。
-      </p>
-      <p v-if="generatedDone" class="confirm-done">✅ 行程已生成并打开结果页。想再规划一轮就点上方「新对话」；也能去导航栏「历史」查看。</p>
-      <p class="confirm-hint">
-        把「从哪出发 + 去哪里 + 大概什么时间去」说清就能点。人数/节奏/住宿没说的用默认(3 人、节奏适中、舒适型)；预算你没给就按 每人每天约 200 当地花费 + 800 往返大交通 粗略估算,给过就一定按你的算。预算口径默认含往返大交通。
-      </p>
-    </div>
-
-    <!-- 输入区 -->
-    <div class="ios-card input-card">
-      <div class="input-row">
-        <input
-          v-model="input"
-          class="ios-input chat-input"
-          placeholder="说点什么，比如：从北京出发,带爸妈去大理玩 5 天"
-          @keydown="onKeydown"
-        />
-        <button class="ios-button ios-button--secondary send-btn" :disabled="sending" @click="onSend">
-          {{ sending ? "…" : "发送" }}
+      <div class="composer">
+        <input v-model="input" class="control" aria-label="发送旅行需求"
+          placeholder="例如，从北京出发，带爸妈去大理玩 5 天" @keydown="onKeydown" />
+        <button class="button" :disabled="sending || generating || !input.trim()" @click="onSend">
+          <Send />发送
         </button>
       </div>
     </div>
+
+    <aside class="card">
+      <h2 class="card-title"><ClipboardList />行程信息</h2>
+      <dl>
+        <div v-for="p in paramItems" :key="p.label">
+          <dt>{{ p.label }}</dt>
+          <dd>{{ p.value }} <span v-if="p.isDefault" class="tag">默认</span></dd>
+        </div>
+      </dl>
+      <details>
+        <summary>默认设置与预算说明</summary>
+        <p>未指定时按 3 人、适中节奏和舒适型住宿规划。预算按每人每天约 200 元当地花费，另加每人约 800 元往返交通费估算。你可以随时在对话里调整。</p>
+      </details>
+      <p v-if="dateNotice && !generatedDone" class="error">{{ dateNotice }}</p>
+      <p v-if="lowBudget && !generatedDone" class="error">
+        路线最低花费约为 {{ fmtMoney(minBudget ?? 0) }}，含往返交通。请增加预算，或回复「就按最省的吧」调整行程。
+      </p>
+      <p v-if="generatedDone">行程已保存，可在历史行程中查看。点击「新对话」开始下一次规划。</p>
+      <button class="button primary" :disabled="!confirmEnabled" @click="onConfirm"><Sparkles />{{ confirmLabel }}</button>
+      <p v-if="!confirmEnabled && !generatedDone && !lowBudget && !generating && !sending" class="hint">补充出发地、目的地和时间后即可确认</p>
+    </aside>
   </section>
 </template>
 
 <style scoped>
-.param-card {
-  padding: 14px 16px;
+.chat-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(318px, 32%);
+  gap: var(--gap);
+  align-items: start;
 }
-
-.param-card__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.param-card__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1c1c1e;
-}
-
-.param-card__hint {
-  font-size: 12px;
-  color: #8e8e93;
-}
-
-.param-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.param-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #48484a;
-  background: rgba(0, 0, 0, 0.05);
-  border-radius: 14px;
-  padding: 4px 12px;
-}
-
-.param-chip__label {
-  color: #8e8e93;
-}
-
-.param-chip__value {
-  color: #1c1c1e;
-  font-weight: 500;
-}
-
-.param-chip__tag {
-  font-size: 11px;
-  color: #b25000;
-  background: rgba(255, 149, 0, 0.14);
-  border-radius: 8px;
-  padding: 1px 6px;
-}
-
-.chat-card {
-  padding: 14px 16px 16px;
-  display: flex;
-  flex-direction: column;
-}
-
-.chat-card__head {
+header, .composer, .typing, dl div {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 12px;
 }
-
-.chat-card__title {
-  font-size: 15px;
-  font-weight: 600;
-  color: #1c1c1e;
-}
-
-.chat-reset {
-  border: none;
-  background: none;
-  color: #007aff;
-  font-size: 13px;
-  cursor: pointer;
-}
-
+header { padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+header h2 { margin: 0; }
+.reset { font-size: 13px; min-height: 34px; padding-inline: 12px; gap: 5px; }
 .chat-scroll {
-  height: 46vh;
-  min-height: 260px;
-  overflow-y: auto;
+  height: clamp(275px, 45dvh, 620px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 4px 2px 8px;
+  gap: 18px;
+  overflow-y: auto;
+  padding: 24px 6px 24px 0;
 }
-
-.msg-row {
-  display: flex;
-}
-
-.msg-row--user {
-  justify-content: flex-end;
-}
-
-.msg-row--ai {
-  justify-content: flex-start;
-}
-
-.msg-bubble {
-  max-width: 78%;
-  padding: 10px 14px;
-  border-radius: 16px;
-  font-size: 15px;
-  line-height: 1.55;
+.bubble {
+  align-self: flex-start;
+  padding: 14px 18px;
+  max-width: min(85%, 34em);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--soft);
+  line-height: 1.8;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
-
-.msg-bubble--user {
-  background: #007aff;
-  color: #ffffff;
-  border-bottom-right-radius: 6px;
+.user {
+  align-self: flex-end;
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: 14px 14px 4px;
 }
-
-.msg-bubble--ai {
-  background: #f2f2f7;
-  color: #1c1c1e;
-  border-bottom-left-radius: 6px;
-}
-
-/* 气泡小标签(supervisor 路由结果)。
-   用 block + width:max-content 让它独占一行,正文跟在下一行;
-   模板里 </span>{{ content }} 紧挨着写,不在 pre-wrap 下多出一个换行。 */
-.msg-badge {
-  display: block;
-  width: max-content;
-  margin-bottom: 5px;
-  padding: 1px 7px;
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: #007aff;
-  background: rgba(0, 122, 255, 0.12);
-}
-
-/* 等待 Agent 回复:圈式加载 + 文案 */
-.typing-bubble {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-}
-
-.typing-ring {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  border: 2px solid rgba(0, 122, 255, 0.18);
-  border-top-color: #007aff;
-  animation: typing-spin 0.8s linear infinite;
-}
-
-.typing-text {
-  font-size: 13px;
-  color: #8e8e93;
-}
-
-@keyframes typing-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.confirm-area {
-  text-align: center;
-}
-
-.confirm-btn {
-  width: 100%;
-  max-width: 360px;
-}
-
-.confirm-hint {
-  margin: 8px auto 0;
-  max-width: 480px;
-  font-size: 12px;
-  color: #8e8e93;
-}
-
-.confirm-notice {
-  margin: 8px auto 0;
-  max-width: 480px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: #b25000;
-}
-
-.confirm-done {
-  margin: 8px auto 0;
-  max-width: 480px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #1a7f37;
-}
-
-.input-card {
-  padding: 12px 16px;
-}
-
-.input-row {
-  display: flex;
-  gap: 10px;
-}
-
-.chat-input {
-  flex: 1;
-}
-
-.send-btn {
-  flex: none;
-  padding: 0 22px;
-  height: 36px;
-  font-size: 15px;
+.badge { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
+.typing .lucide { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.composer { border-top: 1px solid var(--line); padding-top: 22px; }
+.composer .button { flex: none; min-height: 44px; background: var(--ink); color: var(--surface); }
+.composer .button:hover:enabled { background: var(--text); }
+dl { margin: 0; display: grid; gap: 18px; }
+dt { flex: none; color: var(--muted); }
+dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.tag { padding: 1px 6px; font-size: 11px; }
+details { padding-top: 18px; border-top: 1px solid var(--line); margin-top: 20px; color: var(--muted); font-size: 13px; }
+summary { cursor: pointer; }
+p { margin-top: 12px; font-size: 13px; line-height: 1.7; }
+.primary { margin-top: 24px; width: 100%; }
+.hint { font-size: 12px; text-align: center; color: var(--muted); }
+@media (max-width: 890px) {
+  .chat-panel { grid-template-columns: minmax(0, 1fr); }
+  .chat-scroll { height: 36dvh; }
+  .composer .button { padding-inline: 12px; }
+  .composer .lucide { display: none; }
 }
 </style>

@@ -70,10 +70,9 @@ function renderMarkers() {
       offset: new window.AMap.Pixel(-12, -28),
       content: `
         <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
-          <div style="font-size:22px;line-height:1;">🚩</div>
           <div style="margin-top:2px;padding:2px 7px;border-radius:999px;
-            background:linear-gradient(135deg,#6d82de,#8a67cf);color:#fff;
-            font-size:11px;font-weight:700;white-space:nowrap;
+            background:#202023;color:#fff;
+            font-size:11px;border:2px solid white;font-weight:600;white-space:nowrap;
             box-shadow:0 2px 6px rgba(0,0,0,0.18);">D${point.dayIndex}</div>
         </div>
       `,
@@ -82,23 +81,23 @@ function renderMarkers() {
     const imageHtml = point.imageUrl
       ? `<img src="${point.imageUrl}" alt="${point.name}" style="width:100%;height:100%;object-fit:cover;border-radius:8px;" />`
       : `<div style="width:100%;height:100%;display:grid;place-items:center;border-radius:8px;
-          background:linear-gradient(135deg,#e8edff,#f0e8ff);color:#8b8fad;font-size:10px;">暂无图片</div>`;
+          background:var(--soft);color:var(--muted);font-size:10px;">暂无图片</div>`;
 
     const bubble = new window.AMap.Marker({
       position,
       offset: new window.AMap.Pixel(14, -46),
       content: `
-        <div style="position:relative;width:110px;background:#fff;border-radius:10px;
+        <div style="position:relative;width:110px;background:var(--surface);border-radius:10px;
           box-shadow:0 3px 12px rgba(0,0,0,0.12);overflow:hidden;
           font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-          <div style="width:110px;height:72px;overflow:hidden;background:#eef3ff;">${imageHtml}</div>
+          <div style="width:110px;height:72px;overflow:hidden;background:var(--soft);">${imageHtml}</div>
           <div style="padding:5px 8px 6px;">
-            <div style="font-size:11px;font-weight:600;color:#2d3748;line-height:1.3;
+            <div style="font-size:11px;font-weight:600;color:var(--ink);line-height:1.3;
               overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${point.name}</div>
           </div>
           <div style="position:absolute;left:-5px;top:30px;width:0;height:0;
             border-top:5px solid transparent;border-bottom:5px solid transparent;
-            border-right:5px solid #fff;
+            border-right:5px solid var(--surface);
             filter:drop-shadow(-2px 0 2px rgba(0,0,0,0.06));"></div>
         </div>
       `,
@@ -108,7 +107,7 @@ function renderMarkers() {
     const infoWindow = new window.AMap.InfoWindow({
       offset: new window.AMap.Pixel(0, -32),
       content: `
-        <div style="max-width:240px;padding:4px 2px;line-height:1.7;">
+        <div style="color:#222;max-width:240px;padding:4px 2px;line-height:1.7;">
           <strong>${point.name}</strong><br/>
           <span>第${point.dayIndex}天 · ${point.theme || "当日行程"}</span><br/>
           <span>${point.address || ""}</span>
@@ -127,7 +126,7 @@ function renderMarkers() {
   if (routePath.length >= 2) {
     routeLine.value = new window.AMap.Polyline({
       path: routePath,
-      strokeColor: "#6d82de",
+      strokeColor: "#39393d",
       strokeWeight: 3,
       strokeOpacity: 0.8,
       strokeStyle: "dashed",
@@ -135,10 +134,10 @@ function renderMarkers() {
       lineJoin: "round",
       lineCap: "round",
       showDir: true,
-      dirColor: "#6d82de",
+      dirColor: "#39393d",
       dirSize: 8,
       borderWeight: 1,
-      borderColor: "rgba(109,130,222,0.25)",
+      borderColor: "rgba(39,39,42,0.25)",
       zIndex: 50,
     });
     mapInstance.value.add(routeLine.value);
@@ -260,6 +259,12 @@ onBeforeUnmount(() => {
   border-radius: 16px;
 }
 
+.trip-map__canvas { filter: grayscale(1); }
+
+html[data-theme="dark"] .trip-map__canvas :deep(canvas) {
+  filter: invert(1) contrast(.88);
+}
+
 .trip-map__placeholder {
   display: flex;
   flex-direction: column;
@@ -267,21 +272,19 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 10px;
   padding: 20px;
-  background:
-    linear-gradient(135deg, rgba(129, 179, 255, 0.18), rgba(137, 108, 230, 0.15)),
-    linear-gradient(45deg, rgba(255, 255, 255, 0.75), rgba(244, 247, 255, 0.9));
-  color: #5b6474;
+  background: var(--soft);
+  color: var(--text);
   text-align: center;
 }
 
 .trip-map__placeholder strong {
-  font-size: 22px;
-  color: #4b5563;
+  font-size: 18px;
+  color: var(--ink);
 }
 
 .trip-map__placeholder span {
   max-width: 360px;
-  color: #7b8494;
+  color: var(--muted);
   line-height: 1.7;
 }
 </style>

@@ -74,6 +74,12 @@ public class Trip {
     @Column(length = 10)
     private String source;
 
+    @Column(nullable = false, columnDefinition = "boolean default false")
+    private boolean favorite;
+
+    public boolean isFavorite() { return favorite; }
+    public void setFavorite(boolean favorite) { this.favorite = favorite; }
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

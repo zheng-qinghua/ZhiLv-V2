@@ -2,6 +2,8 @@ package com.zhilv.service;
 
 import com.zhilv.common.BusinessException;
 import com.zhilv.dto.WeatherForecastResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +28,8 @@ import java.util.List;
 @Service
 public class AmapWeatherService {
 
+    private static final Logger log = LoggerFactory.getLogger(AmapWeatherService.class);
+
     private final String key;
     private final String baseUrl;
     private final ObjectMapper objectMapper;
@@ -46,9 +50,14 @@ public class AmapWeatherService {
         if (key.isBlank()) {
             throw new BusinessException(502, "天气服务未配置:后端缺少高德 key(AMAP_API_KEY)。");
         }
+        long started = System.currentTimeMillis();
         String cityName = city.trim();
         String adcode = resolveAdcode(cityName);
-        return fetchWeather(cityName, adcode);
+        WeatherForecastResponse resp = fetchWeather(cityName, adcode);
+        log.info("[amap-weather] 查询完成 city={} adcode={} 预报天数={} 耗时={}ms", cityName,
+                adcode, resp.days() == null ? 0 : resp.days().size(),
+                System.currentTimeMillis() - started);
+        return resp;
     }
 
     /** 地理编码:城市名 → adcode。搜索类接口可能因 key 未开通/未实名而返回失败,给可读中文报错。 */
@@ -112,12 +121,14 @@ public class AmapWeatherService {
             JsonNode root = objectMapper.readTree(response.body());
             if (!"1".equals(root.path("status").asText())) {
                 String info = root.path("info").asText("未知错误");
+                log.warn("[amap-weather] 接口返回失败 path={} info={}", path, info);
                 throw new BusinessException(502, "高德接口调用失败:" + info);
             }
             return root;
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
+            log.warn("[amap-weather] 调用异常 path={} err={}", path, e.toString());
             throw new BusinessException(502, "调用高德服务失败:" + e.getMessage());
         }
     }

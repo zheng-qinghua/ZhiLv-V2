@@ -12,6 +12,8 @@ __pycache__/
 
 # ================= 日志 =================
 *.log
+ai-service/logs/
+backend/logs/
 
 # ================= Node / 前端 =================
 frontend/node_modules/

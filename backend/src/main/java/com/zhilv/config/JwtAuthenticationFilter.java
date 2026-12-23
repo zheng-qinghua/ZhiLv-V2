@@ -1,5 +1,6 @@
 package com.zhilv.config;
 
+import com.zhilv.repository.UserRepository;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -7,6 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -23,11 +25,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtUtil jwtUtil;
     private final TokenBlacklist tokenBlacklist;
     private final UserBanStore userBanStore;
+    private final UserRepository users;
 
-    public JwtAuthenticationFilter(JwtUtil jwtUtil, TokenBlacklist tokenBlacklist, UserBanStore userBanStore) {
+    public JwtAuthenticationFilter(JwtUtil jwtUtil, TokenBlacklist tokenBlacklist, UserBanStore userBanStore,
+                                   UserRepository users) {
         this.jwtUtil = jwtUtil;
         this.tokenBlacklist = tokenBlacklist;
         this.userBanStore = userBanStore;
+        this.users = users;
     }
 
     @Override
@@ -38,11 +43,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String token = header.substring(7);
             try {
                 Claims claims = jwtUtil.parseToken(token);
-                if (tokenBlacklist.contains(token) || userBanStore.isBanned(claims.getSubject())) {
+                var user = users.findById(claims.get("userId", Long.class)).orElseThrow();
+                Integer version = claims.get("version", Integer.class);
+                if (!user.getUsername().equals(claims.getSubject())
+                        || user.getSessionVersion() != (version == null ? 0 : version)
+                        || tokenBlacklist.contains(token) || userBanStore.isBanned(user.getUsername())) {
                     // token 已登出拉黑,或所属账号被封禁:即使 JWT 没过期也视为未登录
                     SecurityContextHolder.clearContext();
                 } else {
-                    var authentication = new UsernamePasswordAuthenticationToken(claims.getSubject(), null, List.of());
+                    // 每次从数据库确认管理员权限，撤销角色后旧令牌也会立即失去管理权限。
+                    var role = new SimpleGrantedAuthority(user.isAdmin() ? "ROLE_ADMIN" : "ROLE_USER");
+                    var authentication = new UsernamePasswordAuthenticationToken(claims.getSubject(), null, List.of(role));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
             } catch (Exception e) {

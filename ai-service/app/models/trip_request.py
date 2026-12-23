@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -21,6 +21,8 @@ class TripRequest(BaseModel):
     hotel_level: Optional[str] = None   # 舒适型 / 高档型 / 经济型
     dietary_preferences: Optional[list[str]] = None   # 如 ["少辣"]
     special_notes: Optional[str] = None
+    strategy: Optional[Literal["save", "relax", "rain", "family"]] = None
+    reference_route: Optional[str] = Field(default=None, max_length=2400)
 
     @field_validator("start_date", "end_date")
     @classmethod

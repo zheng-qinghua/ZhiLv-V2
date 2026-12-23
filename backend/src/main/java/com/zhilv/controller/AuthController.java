@@ -7,6 +7,8 @@ import com.zhilv.dto.AuthRequest;
 import com.zhilv.dto.AuthResponse;
 import com.zhilv.service.UserService;
 import io.jsonwebtoken.Claims;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -40,6 +42,14 @@ public class AuthController {
     public ApiResponse<AuthResponse> login(@RequestBody AuthRequest req) {
         return ApiResponse.success(userService.login(req.username(), req.password()));
     }
+
+    @GetMapping("/me")
+    public ApiResponse<CurrentUser> me(Authentication auth) {
+        boolean admin = auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+        return ApiResponse.success(new CurrentUser(auth.getName(), admin));
+    }
+
+    public record CurrentUser(String username, boolean admin) {}
 
     /** 登出:把当前 token 拉黑,TTL 设为它剩余的寿命;之后同 token 访问受保护接口一律 401 */
     @PostMapping("/logout")

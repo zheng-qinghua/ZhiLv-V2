@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.UUID;
 
 /**
  * JWT 工具:登录成功后签发 token,后续请求带 token 由过滤器解析校验。
@@ -40,10 +41,12 @@ public class JwtUtil {
     }
 
     /** 签发 token:把用户名和 userId 装进去 */
-    public String generateToken(String username, Long userId) {
+    public String generateToken(String username, Long userId, int sessionVersion) {
         Date now = new Date();
         return Jwts.builder()
                 .subject(username)
+                .id(UUID.randomUUID().toString())
+                .claim("version", sessionVersion)
                 .claim("userId", userId)
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + expiration))

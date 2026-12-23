@@ -21,5 +21,7 @@ public record TripRequest(
         String pace,
         String hotel_level,              // 舒适型 / 高档型 / 经济型
         List<String> dietary_preferences, // 如 ["少辣"]
-        String special_notes
+        String special_notes,
+        String strategy,
+        String reference_route
 ) {}

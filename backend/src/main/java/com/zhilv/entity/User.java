@@ -28,6 +28,48 @@ public class User {
     @Column(nullable = false, length = 100)
     private String password;
 
+    @Column(name = "is_admin", nullable = false, columnDefinition = "boolean default false")
+    private boolean admin;
+
+    @Column(nullable = false, columnDefinition = "int default 0")
+    private int sessionVersion;
+
+    @Column(length = 24)
+    private String nickname;
+    @Column(length = 16)
+    private String avatar;
+    @Column(length = 50)
+    private String departure;
+    @Column(length = 12)
+    private String pace;
+    @Column(length = 12)
+    private String hotelLevel;
+    private String interests;
+    private String dietary;
+
+    public boolean isAdmin() { return admin; }
+    public void setAdmin(boolean admin) { this.admin = admin; }
+    public int getSessionVersion() { return sessionVersion; }
+    public void revokeSessions() { sessionVersion++; }
+    public String getNickname() { return nickname; }
+    public String getAvatar() { return avatar; }
+    public String getDeparture() { return departure; }
+    public String getPace() { return pace; }
+    public String getHotelLevel() { return hotelLevel; }
+    public String getInterests() { return interests; }
+    public String getDietary() { return dietary; }
+
+    public void updateProfile(String nickname, String avatar, String departure, String pace,
+                              String hotelLevel, String interests, String dietary) {
+        this.nickname = nickname;
+        this.avatar = avatar;
+        this.departure = departure;
+        this.pace = pace;
+        this.hotelLevel = hotelLevel;
+        this.interests = interests;
+        this.dietary = dietary;
+    }
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

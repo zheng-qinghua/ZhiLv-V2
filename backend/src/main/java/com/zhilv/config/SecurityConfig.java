@@ -1,5 +1,6 @@
 package com.zhilv.config;
 
+import com.zhilv.repository.UserRepository;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -31,12 +32,12 @@ public class SecurityConfig {
 
     /** JWT 过滤器作为 bean 提供,并加进下面的过滤器链 */
     @Bean
-    public JwtAuthenticationFilter jwtAuthenticationFilter() {
-        return new JwtAuthenticationFilter(jwtUtil, tokenBlacklist, userBanStore);
+    public JwtAuthenticationFilter jwtAuthenticationFilter(UserRepository users) {
+        return new JwtAuthenticationFilter(jwtUtil, tokenBlacklist, userBanStore, users);
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, JwtAuthenticationFilter jwtFilter) throws Exception {
         http
             .csrf(csrf -> csrf.disable())
             .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -44,10 +45,11 @@ public class SecurityConfig {
                 .requestMatchers("/api/auth/login", "/api/auth/register", "/error").permitAll()
                 .requestMatchers("/", "/demo/**", "/login.html", "/favicon.ico").permitAll()
                 .requestMatchers("/*.html", "/*.css", "/*.js").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().permitAll())
             .exceptionHandling(ex -> ex.authenticationEntryPoint(unauthorizedEntryPoint()))
-            .addFilterBefore(jwtAuthenticationFilter(), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 

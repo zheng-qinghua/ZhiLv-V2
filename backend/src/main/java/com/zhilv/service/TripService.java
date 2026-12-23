@@ -2,10 +2,13 @@ package com.zhilv.service;
 
 import com.zhilv.ai.AiServiceClient;
 import com.zhilv.common.BusinessException;
+import com.zhilv.common.LogUtil;
 import com.zhilv.dto.TripPlan;
 import com.zhilv.dto.TripRequest;
 import com.zhilv.entity.Trip;
 import com.zhilv.repository.TripRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +27,8 @@ import java.util.stream.Collectors;
  */
 @Service
 public class TripService {
+
+    private static final Logger log = LoggerFactory.getLogger(TripService.class);
 
     private final TripRepository tripRepository;
     private final ObjectMapper objectMapper;
@@ -68,6 +73,9 @@ public class TripService {
         }
         int dayCount = (int) ChronoUnit.DAYS.between(start, end) + 1;
 
+        long started = System.currentTimeMillis();
+        log.info("[trip] 表单生成开始 user={} dest={} {}~{} travelers={} budget={}",
+                userId, req.destination(), req.start_date(), req.end_date(), req.travelers(), req.budget());
         // D19:提交即调 ai-service 生成完整行程(不再落空草稿);AI 不可用/生成失败会抛 502
         TripPlan plan = aiServiceClient.generate(req);
         // D21(模块6):生成后先让高德给每个景点/餐饮/住宿补真实坐标、地址、图片,再一起落库
@@ -76,6 +84,7 @@ public class TripService {
         try {
             planJson = objectMapper.writeValueAsString(plan);
         } catch (Exception e) {
+            log.error("[trip] 行程序列化失败 dest={}", req.destination(), e);
             throw new BusinessException(500, "行程序列化失败");
         }
 
@@ -98,7 +107,13 @@ public class TripService {
         trip.setTips(toJsonArray(plan.tips()));
         trip.setSource("FORM");
         trip.setPlanJson(planJson);
-        return tripRepository.save(trip);
+        Trip saved = tripRepository.save(trip);
+        log.info("[trip] 表单生成完成 id={} user={} title={} days={} 景点数={} 耗时={}ms",
+                saved.getId(), userId, LogUtil.abbr(saved.getTitle(), 60), dayCount,
+                plan.days() == null ? 0 : plan.days().stream()
+                        .mapToInt(d -> d.spots() == null ? 0 : d.spots().size()).sum(),
+                System.currentTimeMillis() - started);
+        return saved;
     }
 
     /**
@@ -126,12 +141,16 @@ public class TripService {
             dayCount = (int) ChronoUnit.DAYS.between(start, end) + 1;
         }
 
+        long started = System.currentTimeMillis();
+        log.info("[trip] 对话行程落库开始 user={} dest={} days={}", userId,
+                plan.destination(), dayCount);
         // 与 create 同路:高德补全后再序列化落库,保证结果页坐标/图片齐全
         plan = amapPlaceService.enrich(plan);
         String planJson;
         try {
             planJson = objectMapper.writeValueAsString(plan);
         } catch (Exception e) {
+            log.error("[trip] 对话行程序列化失败 dest={}", plan.destination(), e);
             throw new BusinessException(500, "行程序列化失败");
         }
 
@@ -151,16 +170,33 @@ public class TripService {
         trip.setTips(toJsonArray(plan.tips()));
         trip.setSource("CHAT");
         trip.setPlanJson(planJson);
-        return tripRepository.save(trip);
+        Trip saved = tripRepository.save(trip);
+        log.info("[trip] 对话行程落库完成 id={} user={} title={} days={} 耗时={}ms",
+                saved.getId(), userId, LogUtil.abbr(saved.getTitle(), 60), dayCount,
+                System.currentTimeMillis() - started);
+        return saved;
     }
 
-    public Page<Trip> pageByUser(Long userId, int page, int size) {
-        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.max(size, 1));
-        return tripRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable);
+    public Page<Trip> pageByUser(Long userId, int page, int size, boolean favorites, String source, String q) {
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(500, Math.max(size, 1)));
+        Page<Trip> result = tripRepository.search(userId, favorites, source.trim(), q.trim(), pageable);
+        log.debug("[trip] 历史列表 user={} page={} size={} total={}", userId, page, size,
+                result.getTotalElements());
+        return result;
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public boolean setFavorite(Long userId, Long id, boolean favorite) {
+        Trip trip = getOwned(userId, id);
+        trip.setFavorite(favorite);
+        return trip.isFavorite();
     }
 
     public void delete(Long userId, Long id) {
-        tripRepository.delete(getOwned(userId, id));
+        Trip trip = getOwned(userId, id);
+        tripRepository.delete(trip);
+        log.info("[trip] 删除行程 id={} user={} title={}", id, userId,
+                LogUtil.abbr(trip.getTitle(), 60));
     }
 
     /**
@@ -171,6 +207,7 @@ public class TripService {
      */
     public TripPlan export(Long userId, Long id) {
         Trip trip = getOwned(userId, id);
+        log.info("[trip] 导出行程 id={} user={} source={}", id, userId, trip.getSource());
         String planJson = trip.getPlanJson();
         if (planJson != null && !planJson.isBlank()) {
             try {
@@ -185,6 +222,7 @@ public class TripService {
                         trip.getSource(), trip.getCreatedAt() == null ? null : trip.getCreatedAt().toString())
                         : plan;
             } catch (Exception e) {
+                log.error("[trip] 行程数据解析失败 id={} user={}", id, userId, e);
                 throw new BusinessException(500, "行程数据解析失败");
             }
         }

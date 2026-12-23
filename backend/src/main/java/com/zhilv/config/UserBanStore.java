@@ -6,7 +6,7 @@ import org.springframework.stereotype.Component;
 /**
  * 用户封禁(账号拉黑):被封禁的账号不能登录,已签发的 token 也全部失效。
  * key 形如 user:ban:<用户名>,置 1 即封禁;删除该 key 即解封。
- * 演示阶段先用 redis-cli 手动置位,以后可接管理后台接口。
+ * 管理后台与登录过滤器共用同一份状态。
  */
 @Component
 public class UserBanStore {

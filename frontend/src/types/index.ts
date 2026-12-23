@@ -35,10 +35,13 @@ export interface TripRequestPayload {
   hotel_level?: string | null; // 舒适型 / 高档型 / 经济型
   dietary_preferences?: string[]; // 如 ["少辣"]
   special_notes?: string | null;
+  strategy?: string;
+  reference_route?: string;
 }
 
 /** 行程列表里的实体(Trip 实体 JSON,camelCase) */
 export interface TripRecord {
+  favorite: boolean;
   id: number;
   userId: number;
   title: string;

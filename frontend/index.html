@@ -3,6 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <meta name="description" content="用智旅云图规划旅行路线、每日安排和出行预算。" />
+    <script>
+      const theme = localStorage.getItem("zhilv_theme");
+      document.documentElement.dataset.theme = theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    </script>
     <title>智旅云图 · 智能旅行助手</title>
   </head>
   <body>

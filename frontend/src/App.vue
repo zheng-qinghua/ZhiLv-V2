@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { Bell, History as HistoryIcon, LayoutDashboard, LogOut, Map, Route } from "@lucide/vue";
+import ThemeToggle from "./components/ThemeToggle.vue";
+import { ref, watch } from "vue";
 
 import { logout, TOKEN_KEY, USER_KEY } from "./services/api";
+import { portal, type Account } from "./services/portal";
+import Portal from "./views/Portal.vue";
 import type { TripPlan } from "./types";
 import History from "./views/History.vue";
 import Home from "./views/Home.vue";
@@ -9,17 +13,42 @@ import Login from "./views/Login.vue";
 import Result from "./views/Result.vue";
 
 const authed = ref(!!localStorage.getItem(TOKEN_KEY));
-const username = ref(localStorage.getItem(USER_KEY) || "");
-const currentView = ref<"home" | "result" | "history">("home");
+const account = ref<Account>();
+const failed = ref(false);
+async function identify() {
+  failed.value = false;
+  try {
+    account.value = await portal<Account>("user/me");
+  } catch {
+    failed.value = true;
+  }
+}
+if (authed.value) void identify();
+const currentView = ref<"home" | "result" | "history" | "profile" | "admin" | "notices">("home");
 const latestPlan = ref<TripPlan | null>(null);
+const revision = ref<TripPlan | null>(null);
 
-function onAuthed(name: string) {
-  username.value = name;
+function revise(plan: TripPlan) {
+  revision.value = { ...plan };
+  currentView.value = "home";
+}
+
+const tabs = [
+  { id: "home", label: "行程规划", icon: Route },
+  { id: "result", label: "行程详情", icon: Map },
+  { id: "history", label: "历史行程", icon: HistoryIcon },
+] as const;
+
+watch(currentView, () => window.scrollTo(0, 0), { flush: "post" });
+
+function onAuthed() {
+  void identify();
   authed.value = true;
   currentView.value = "home";
 }
 
 function onGenerated(plan: TripPlan) {
+  revision.value = null;
   latestPlan.value = plan;
   currentView.value = "result";
 }
@@ -29,185 +58,140 @@ function onOpenTrip(plan: TripPlan) {
   currentView.value = "result";
 }
 
-async function doLogout() {
-  await logout();
+function clearAccount() {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  account.value = undefined;
   authed.value = false;
   latestPlan.value = null;
+  revision.value = null;
   currentView.value = "home";
+}
+
+async function doLogout() {
+  try { await logout(); } finally { clearAccount(); }
 }
 </script>
 
 <template>
   <Login v-if="!authed" @authed="onAuthed" />
 
+  <div v-else-if="!account" class="page-content">
+    <div v-if="failed" class="error">账号信息加载失败
+      <button class="button" @click="identify">重试</button>
+      <button class="button" @click="clearAccount">返回登录</button>
+    </div>
+    <p v-else>正在加载个人资料…</p>
+  </div>
   <div v-else class="app-shell">
     <header class="nav-bar">
       <div class="nav-bar__inner">
-        <span class="nav-bar__title">智旅云图</span>
-        <div class="nav-bar__tabs">
-          <button
-            :class="['nav-tab', { 'nav-tab--active': currentView === 'home' }]"
-            @click="currentView = 'home'"
-          >
-            规划
+        <button class="brand" @click="currentView = 'home'">智旅云图</button>
+        <nav aria-label="主要导航">
+          <button v-for="tab in tabs" :key="tab.id"
+            :aria-current="currentView === tab.id ? 'page' : undefined"
+            :disabled="tab.id === 'result' && !latestPlan" @click="currentView = tab.id">
+            <component :is="tab.icon" />{{ tab.label }}
           </button>
-          <button
-            :class="['nav-tab', { 'nav-tab--active': currentView === 'result' }, { 'nav-tab--disabled': !latestPlan }]"
-            :disabled="!latestPlan"
-            @click="currentView = 'result'"
-          >
-            结果
+        </nav>
+        <div class="account">
+          <ThemeToggle />
+          <button class="icon-btn" title="系统公告" aria-label="系统公告" @click="currentView = 'notices'"><Bell /></button>
+          <button v-if="account.admin" class="admin-label" title="管理后台" aria-label="管理后台" @click="currentView = 'admin'">
+            <LayoutDashboard /><span>管理后台</span>
           </button>
-          <button
-            :class="['nav-tab', { 'nav-tab--active': currentView === 'history' }]"
-            @click="currentView = 'history'"
-          >
-            历史
+          <button class="profile-link" aria-label="个人中心" :title="'个人中心 · ' + account.username" @click="currentView = 'profile'">
+            <img :src="'/landscapes/' + account.profile.avatar + '.webp'" alt="" />
+            <span class="username">{{ account.profile.nickname || account.username }}</span>
           </button>
-        </div>
-        <div class="nav-bar__user">
-          <span class="nav-user">{{ username }}</span>
-          <button class="nav-logout" @click="doLogout">退出</button>
+          <button class="icon-btn" aria-label="退出登录" title="退出登录" @click="doLogout"><LogOut /></button>
         </div>
       </div>
     </header>
 
     <main class="page-content">
       <!-- KeepAlive:切换 tab 不销毁组件,规划页生成中的 loading/请求得以保留 -->
-      <KeepAlive>
-        <Home v-if="currentView === 'home'" @generated="onGenerated" />
+      <KeepAlive include="Home,History,Result">
+        <Home v-if="currentView === 'home'" :key="revision ? 'revise' : 'new'" :revision="revision"
+          :profile="account.profile" @generated="onGenerated" @cancel="revision = null" />
         <Result
           v-else-if="currentView === 'result'"
           :plan="latestPlan"
+          @revise="revise"
           @back-home="currentView = 'home'"
           @view-history="currentView = 'history'"
         />
-        <History v-else @open="onOpenTrip" />
+        <History v-else-if="currentView === 'history'" @back-home="currentView = 'home'" @open="onOpenTrip" />
+        <Portal v-else :key="currentView" :area="currentView" :account="account"
+          @saved="account = $event" @sign-out="clearAccount" @back="currentView = 'home'" />
       </KeepAlive>
     </main>
   </div>
 </template>
 
 <style scoped>
-.app-shell {
-  min-height: 100vh;
-  padding-top: 56px;
-}
-
 .nav-bar {
-  position: fixed;
+  position: sticky;
   top: 0;
-  left: 0;
-  right: 0;
-  z-index: 100;
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  border-bottom: 0.5px solid rgba(0, 0, 0, 0.1);
+  z-index: 10;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
 }
-
+.nav-bar__inner, .page-content {
+  width: min(100% - 64px, 1160px);
+  margin-inline: auto;
+}
 .nav-bar__inner {
-  max-width: 1080px;
-  margin: 0 auto;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 20px;
-  height: 56px;
-  gap: 16px;
+  min-height: 74px;
+  gap: 18px;
 }
-
-.nav-bar__title {
-  font-size: 17px;
-  font-weight: 600;
-  color: #1c1c1e;
-  white-space: nowrap;
-}
-
-.nav-bar__tabs {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.04);
-}
-
-.nav-tab {
-  border: none;
-  border-radius: 8px;
-  padding: 6px 16px;
-  background: transparent;
-  color: #8e8e93;
-  font-size: 13px;
+nav, nav button, .account { display: flex; align-items: center; }
+nav { gap: 8px; }
+nav button {
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 16px;
+  color: var(--muted);
+  border-radius: 9px;
   font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.nav-tab:active {
-  transform: scale(0.97);
-}
-
-.nav-tab--active {
-  background: #ffffff;
-  color: #1c1c1e;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.nav-tab--disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.nav-bar__user {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   white-space: nowrap;
 }
-
-.nav-user {
-  font-size: 13px;
-  color: #48484a;
-  max-width: 140px;
-  overflow: hidden;
+nav button:hover:enabled, nav button[aria-current] { color: var(--ink); background: var(--soft); }
+nav button[aria-current] { font-weight: 600; }
+.account { min-width: 0; justify-content: flex-end; gap: 10px; }
+.admin-label, .profile-link { display: flex; align-items: center; gap: 6px; border-radius: 9px; padding: 4px; min-height: 38px; }
+.admin-label:hover, .profile-link:hover { background: var(--soft); }
+.admin-label { color: var(--cta); font-size: 13px; font-weight: 600; white-space: nowrap; padding-inline: 8px; }
+.profile-link img { width: 31px; height: 31px; border-radius: 10px; object-fit: cover; }
+.username {
+  max-width: 92px;
   text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
 }
-
-.nav-logout {
-  border: none;
-  border-radius: 8px;
-  padding: 5px 12px;
-  background: rgba(0, 0, 0, 0.05);
-  color: #48484a;
-  font-size: 13px;
-  cursor: pointer;
+.page-content { padding: clamp(28px, 3.5vw, 52px) 0 72px; }
+@media (max-width: 1160px) {
+  .username { display: none; }
+  .account { gap: 4px; }
 }
-
-.nav-logout:hover {
-  background: rgba(0, 0, 0, 0.1);
+@media (max-width: 990px) {
+  .nav-bar__inner, .page-content { width: calc(100% - 32px); }
+  .nav-bar__inner { grid-template-columns: auto 1fr; gap: 10px; padding: 12px 0 10px; }
+  nav { grid-area: 2 / 1 / 3 / -1; gap: 2px; }
+  nav button { flex: 1; font-size: 13px; padding: 9px 0; gap: 5px; }
+  nav .lucide { width: 16px; height: 16px; }
+  .account { gap: 4px; }
 }
-
-.page-content {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 20px 20px 40px;
+@media (max-width: 450px) {
+  .admin-label span { display: none; }
+  .account { gap: 1px; }
+  .account .icon-btn { width: 33px; }
 }
-
-@media (max-width: 768px) {
-  .app-shell {
-    padding-top: 104px;
-  }
-
-  .nav-bar__inner {
-    height: auto;
-    flex-wrap: wrap;
-    padding: 8px 16px;
-    gap: 8px;
-  }
-
-  .page-content {
-    padding: 16px 16px 32px;
-  }
+@media (max-width: 360px) {
+  nav .lucide { display: none; }
+  .brand::before { display: none; }
 }
 </style>

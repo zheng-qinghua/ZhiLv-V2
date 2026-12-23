@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -43,8 +44,16 @@ public class TripController {
 
     @GetMapping
     public ApiResponse<Page<Trip>> list(@RequestParam(defaultValue = "0") int page,
-                                        @RequestParam(defaultValue = "10") int size) {
-        return ApiResponse.success(tripService.pageByUser(currentUserId(), page, size));
+                                        @RequestParam(defaultValue = "10") int size,
+                                        @RequestParam(defaultValue = "false") boolean favorites,
+                                        @RequestParam(defaultValue = "") String source,
+                                        @RequestParam(defaultValue = "") String q) {
+        return ApiResponse.success(tripService.pageByUser(currentUserId(), page, size, favorites, source, q));
+    }
+
+    @PutMapping("/{id}/favorite")
+    public ApiResponse<Boolean> favorite(@PathVariable Long id, @RequestParam boolean value) {
+        return ApiResponse.success(tripService.setFavorite(currentUserId(), id, value));
     }
 
     @DeleteMapping("/{id}")

@@ -15,8 +15,12 @@ from __future__ import annotations
 
 import copy
 import json
+import queue
+import time
 
+from app.callbacks import AgentLogHandler, StreamProgressHandler
 from app.graph.builder import GENERATE_GRAPH, GRAPH
+from app.logs import bind_request, log_event, truncate
 from app.redis_client import get_client
 
 _REDIS_PREFIX = "zhilv:chat:"
@@ -54,7 +58,9 @@ def _load_state(thread_id: str) -> dict:
         if isinstance(data, dict):
             _remember(thread_id, data)
             return data
-    except Exception:
+    except Exception as exc:
+        log_event("redis_load_failed", level="warning", thread_id=thread_id,
+                  error=f"{type(exc).__name__}: {exc}")
         return copy.deepcopy(_STATE.get(thread_id) or _DEFAULT_STATE)
     return copy.deepcopy(_STATE.get(thread_id) or _DEFAULT_STATE)
 
@@ -63,8 +69,10 @@ def _save_state(thread_id: str, state: dict) -> None:
     _remember(thread_id, state)  # 先记本地:写 Redis 失败也不丢这一轮
     try:
         get_client().set(_REDIS_PREFIX + thread_id, json.dumps(state, ensure_ascii=False))
-    except Exception:
+    except Exception as exc:
         _DIRTY.add(thread_id)  # 下次读优先本地,下一轮继续试着写回来
+        log_event("redis_save_failed", level="warning", thread_id=thread_id,
+                  error=f"{type(exc).__name__}: {exc}")
         return
     _DIRTY.discard(thread_id)
 
@@ -72,18 +80,48 @@ def _save_state(thread_id: str, state: dict) -> None:
 # ---------------- 对外入口 ----------------
 
 
-def handle_turn(thread_id: str, message: str = "", action: str = "chat") -> dict:
+def _plan_brief(plan) -> dict | None:
+    if not isinstance(plan, dict):
+        return None
+    return {"title": plan.get("title"), "destination": plan.get("destination"),
+            "day_count": plan.get("day_count") or len(plan.get("days") or [])}
+
+
+def _log_turn_end(result: dict, started: float) -> None:
+    log_event(
+        "chat_turn_end",
+        intent=result.get("intent"),
+        status=result.get("status"),
+        ready=result.get("ready"),
+        agent_trace=result.get("agent_trace"),
+        reply=truncate(result.get("reply"), 500),
+        plan=_plan_brief(result.get("plan")),
+        low_budget=result.get("low_budget"),
+        elapsed_ms=round((time.perf_counter() - started) * 1000, 1),
+    )
+
+
+def handle_turn(thread_id: str, message: str = "", action: str = "chat",
+                progress_queue: queue.Queue | None = None) -> dict:
+    started = time.perf_counter()
+    bind_request(thread_id)
+    callbacks = [AgentLogHandler()]
+    if progress_queue is not None:
+        callbacks.append(StreamProgressHandler(progress_queue))
+
     state = _load_state(thread_id)
     state.setdefault("messages", [])
     state.setdefault("params", {})
 
     confirm = bool(action and action.strip().lower() == "confirm")
     text = (message or "").strip()
+    log_event("chat_turn_start", action="confirm" if confirm else "chat",
+              message=truncate(text, 500) if text else None)
     if confirm or not text:
         # 点「确认行程」时没有新消息可以给 supervisor 分类,所以不进 GRAPH、走 GENERATE_GRAPH
         # (planner → critic → reviser,复用同一批节点)。和「帮我生成行程」的质量门槛一致:
         # 前者只是少了 supervisor 那一跳。
-        out = GENERATE_GRAPH.invoke(state)
+        out = GENERATE_GRAPH.invoke(state, config={"callbacks": callbacks})
         result = {
             "reply": out.get("reply") or "行程暂时生成不出来,稍后再让我试一次?",
             "status": out.get("status", "collecting"),
@@ -102,12 +140,13 @@ def handle_turn(thread_id: str, message: str = "", action: str = "chat") -> dict
             _save_state(thread_id, {"messages": out["messages"], "params": state["params"],
                                     "plan": out.get("plan") or state.get("plan"),
                                     "insisted_sig": state.get("insisted_sig") or ""})
+        _log_turn_end(result, started)
         return result
 
     state["messages"] = list(state["messages"])
     state["messages"].append({"role": "user", "content": text})
     state["new_message"] = text
-    out = GRAPH.invoke(state)
+    out = GRAPH.invoke(state, config={"callbacks": callbacks})
 
     final_messages = out.get("messages") or state["messages"]
     final_params = out.get("params") or state["params"] or {}
@@ -131,4 +170,5 @@ def handle_turn(thread_id: str, message: str = "", action: str = "chat") -> dict
         result["min_budget"] = out.get("min_budget")
     if out.get("plan"):
         result["plan"] = out["plan"]  # planner 生成的新行程:前端据此打开结果页
+    _log_turn_end(result, started)
     return result
